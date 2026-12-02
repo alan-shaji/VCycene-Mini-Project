@@ -42,7 +42,7 @@ A rule-based customer support triage and operations dashboard built for the **VC
 
 - **Stack:** React, Vite, Lucide Icons, plain CSS, hosted on GitHub Pages.
 - **AI Tools Used:** Gemini (for architecture planning, rule-engine modularization, UI/CSS iteration, and copy refinement).
-- **Approximate Build Time:** ~3 hours (including triage logic, interactive workflow states, CSV import/export, and GitHub Pages deployment).
+- **Approximate Build Time:** ~2 hours (including triage logic, interactive workflow states, CSV import/export, and GitHub Pages deployment).
 
 ---
 

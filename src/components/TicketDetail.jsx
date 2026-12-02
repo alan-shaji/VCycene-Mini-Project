@@ -24,12 +24,19 @@ const ACK_OPTIONS = [
   { value: 'sent', label: 'Acknowledged / Email Logged' }
 ];
 
+const PRIORITY_OPTIONS = [
+  { id: 'P1', label: 'P1 · Urgent' },
+  { id: 'P2', label: 'P2 · High' },
+  { id: 'P3', label: 'P3 · Standard' }
+];
+
 export default function TicketDetail({
   ticket,
   onStatusChange,
   onAckChange,
   onSendAck,
   onRequestManagerApproval,
+  onPriorityChange,
   onAddNote
 }) {
   const [noteText, setNoteText] = useState('');
@@ -93,6 +100,39 @@ export default function TicketDetail({
             <li key={idx}>{reason}</li>
           ))}
         </ul>
+      </div>
+
+      <div className="ack-box">
+        <div className="guidance-header">
+          <h3 className="detail-section-title" style={{ marginBottom: 0 }}>
+            Priority Override
+          </h3>
+          {ticket.manualPriority && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onPriorityChange(ticket.ticket_id, 'AUTO')}
+            >
+              Reset to Rule Priority
+            </button>
+          )}
+        </div>
+
+        <div className="filter-tags-row">
+          {PRIORITY_OPTIONS.map((opt) => {
+            const isCurrent = analysis.tier === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={`btn ${isCurrent ? 'btn-active' : ''}`}
+                onClick={() => onPriorityChange(ticket.ticket_id, opt.id)}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       <div className="ack-box">

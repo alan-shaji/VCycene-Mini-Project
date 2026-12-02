@@ -11,11 +11,18 @@ import FilterBar from './components/FilterBar';
 import TicketList from './components/TicketList';
 import TicketDetail from './components/TicketDetail';
 
+const PRIORITY_META = {
+  P1: { tier: 'P1', tierLabel: 'Urgent (Manual)', score: 1000 },
+  P2: { tier: 'P2', tierLabel: 'High (Manual)', score: 500 },
+  P3: { tier: 'P3', tierLabel: 'Standard (Manual)', score: 100 }
+};
+
 function normalizeTickets(list) {
   return (list || []).map((t) => ({
     ...t,
     ackStatus: t.ackStatus || 'not_sent',
     managerApproval: Boolean(t.managerApproval),
+    manualPriority: t.manualPriority || null,
     noteHistory: Array.isArray(t.noteHistory) ? t.noteHistory : []
   }));
 }
@@ -53,10 +60,26 @@ export default function App() {
 
   const analyzedTickets = useMemo(() => {
     return tickets
-      .map((t) => ({
-        ...t,
-        analysis: analyzeTicket(t, tickets)
-      }))
+      .map((t) => {
+        const baseAnalysis = analyzeTicket(t, tickets);
+        const override = t.manualPriority ? PRIORITY_META[t.manualPriority] : null;
+        const analysis = override
+          ? {
+              ...baseAnalysis,
+              tier: override.tier,
+              tierLabel: override.tierLabel,
+              score: override.score,
+              isManualPriority: true,
+              reasons: [
+                `Manual priority set to ${override.tier} by Support Ops.`,
+                ...(baseAnalysis.reasons || [])
+              ],
+              ruleBadges: ['Manual Priority', ...(baseAnalysis.ruleBadges || [])]
+            }
+          : baseAnalysis;
+
+        return { ...t, analysis };
+      })
       .sort((a, b) => b.analysis.score - a.analysis.score);
   }, [tickets]);
 
@@ -87,8 +110,8 @@ export default function App() {
 
       if (q) {
         const hay = `${t.ticket_id} ${t.customer} ${t.issue} ${t.firmware} ${t.status} ${t.ackStatus} ${
-          t.managerApproval ? 'manager approval' : ''
-        }`.toLowerCase();
+          t.manualPriority || ''
+        } ${t.managerApproval ? 'manager approval' : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
@@ -156,6 +179,35 @@ export default function App() {
       )
     );
     setBannerMessage(`Sent ${ticketId} to manager for approval.`);
+  };
+
+  const handlePriorityChange = (ticketId, nextPriority) => {
+    const normalized = nextPriority === 'AUTO' ? null : nextPriority;
+    const priorityNote = {
+      timestamp: TODAY_STR,
+      author: 'Support Ops',
+      text: normalized
+        ? `Priority manually changed to ${normalized}.`
+        : 'Priority reset to automatic house-rule triage.'
+    };
+
+    setTickets((prev) =>
+      prev.map((t) =>
+        t.ticket_id === ticketId
+          ? {
+              ...t,
+              manualPriority: normalized,
+              notes: priorityNote.text,
+              noteHistory: [...(t.noteHistory || []), priorityNote]
+            }
+          : t
+      )
+    );
+    setBannerMessage(
+      normalized
+        ? `Updated ${ticketId} priority to ${normalized}.`
+        : `Reset ${ticketId} to automatic rule priority.`
+    );
   };
 
   const handleAddNote = (ticketId, noteObj) => {
@@ -266,6 +318,7 @@ export default function App() {
           onAckChange={handleAckChange}
           onSendAck={handleSendAck}
           onRequestManagerApproval={handleRequestManagerApproval}
+          onPriorityChange={handlePriorityChange}
           onAddNote={handleAddNote}
         />
       </div>

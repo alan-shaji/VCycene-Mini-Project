@@ -1,114 +1,65 @@
 import React, { useMemo } from 'react';
 
-function classifyIssue(issueText = '') {
-  const lower = issueText.toLowerCase();
-  if (lower.includes('refund') || lower.includes('return label') || lower.includes('sent the unit back')) {
-    return 'Refunds & Returns';
-  }
-  if (lower.includes('cycle') || lower.includes('pauses') || lower.includes('stops')) {
-    return 'Cycle Stops / Pauses';
-  }
-  if (lower.includes('crushed') || lower.includes('cracked') || lower.includes('replacement')) {
-    return 'Damage & Replacements';
-  }
-  return 'Setup, Onboarding & Other';
-}
-
 export default function VisualCharts({ tickets }) {
   const stats = useMemo(() => {
-    const total = tickets.length || 1;
+    const total = tickets.length;
+    const totalSafe = total || 1;
+
     const resolved = tickets.filter((t) => t.status === 'resolved').length;
     const open = tickets.filter((t) => t.status === 'open').length;
     const waiting = tickets.filter((t) => t.status.startsWith('waiting')).length;
+    const active = total - resolved;
 
-    const categories = [
-      'Cycle Stops / Pauses',
-      'Refunds & Returns',
-      'Damage & Replacements',
-      'Setup, Onboarding & Other'
+    const ackSent = tickets.filter((t) => t.ackStatus === 'sent').length;
+    const ackDraft = tickets.filter((t) => t.ackStatus === 'draft_ready').length;
+    const ackNeeded = total - ackSent - ackDraft;
+
+    const completionBars = [
+      { label: 'Completed (Resolved)', count: resolved, color: '#15803d' },
+      { label: 'Active (Open / Waiting)', count: active, color: '#1d4ed8' }
     ];
 
-    const issueBreakdown = categories.map((cat) => {
-      const matching = tickets.filter((t) => classifyIssue(t.issue) === cat);
-      return {
-        category: cat,
-        total: matching.length,
-        resolved: matching.filter((t) => t.status === 'resolved').length,
-        open: matching.filter((t) => t.status === 'open').length,
-        waiting: matching.filter((t) => t.status.startsWith('waiting')).length
-      };
-    });
-
-    const maxIssueCount = Math.max(1, ...issueBreakdown.map((d) => d.total));
-
-    const priorityBars = [
-      {
-        label: 'Urgent First',
-        count: tickets.filter((t) => t.analysis?.tier === 'P1').length,
-        color: '#b91c1c'
-      },
-      {
-        label: 'High Priority',
-        count: tickets.filter((t) => t.analysis?.tier === 'P2').length,
-        color: '#d97706'
-      },
-      {
-        label: 'Standard Queue',
-        count: tickets.filter((t) => t.analysis?.tier === 'P3').length,
-        color: '#1d4ed8'
-      },
-      {
-        label: 'Resolved',
-        count: tickets.filter((t) => t.status === 'resolved').length,
-        color: '#15803d'
-      }
+    const ackBars = [
+      { label: 'Acknowledgment / Email Logged', count: ackSent, color: '#15803d' },
+      { label: 'Draft Ready', count: ackDraft, color: '#d97706' },
+      { label: 'Needs Acknowledgment', count: ackNeeded, color: '#b91c1c' }
     ];
-
-    const maxPriorityCount = Math.max(1, ...priorityBars.map((p) => p.count));
 
     return {
-      total: tickets.length,
+      total,
+      totalSafe,
       resolved,
       open,
       waiting,
-      resolvedPct: Math.round((resolved / total) * 100),
-      openPct: Math.round((open / total) * 100),
-      waitingPct: Math.round((waiting / total) * 100),
-      issueBreakdown,
-      maxIssueCount,
-      priorityBars,
-      maxPriorityCount
+      resolvedPct: Math.round((resolved / totalSafe) * 100),
+      openPct: Math.round((open / totalSafe) * 100),
+      waitingPct: Math.round((waiting / totalSafe) * 100),
+      completionBars,
+      maxCompletion: Math.max(1, ...completionBars.map((b) => b.count)),
+      ackBars,
+      maxAck: Math.max(1, ...ackBars.map((b) => b.count))
     };
   }, [tickets]);
 
-  // Donut ring math (radius = 44, circumference = 2 * pi * 44 = 276.46)
   const radius = 44;
   const circumference = 2 * Math.PI * radius;
-  const totalSafe = stats.total || 1;
 
-  const resolvedLen = (stats.resolved / totalSafe) * circumference;
-  const openLen = (stats.open / totalSafe) * circumference;
-  const waitingLen = (stats.waiting / totalSafe) * circumference;
+  const resolvedLen = (stats.resolved / stats.totalSafe) * circumference;
+  const openLen = (stats.open / stats.totalSafe) * circumference;
+  const waitingLen = (stats.waiting / stats.totalSafe) * circumference;
 
   return (
-    <section className="charts-grid" aria-label="Ticket visual summary">
+    <section className="charts-grid" aria-label="Operational visual summary">
       {/* 1. Support Status Donut */}
       <div className="chart-card">
         <div className="chart-header">
           <h2 className="chart-title">Support Status</h2>
-          <span className="chart-sub">Live breakdown of all {stats.total} tickets</span>
+          <span className="chart-sub">Live breakdown across {stats.total} tickets</span>
         </div>
 
         <div className="donut-layout">
           <svg width="124" height="124" viewBox="0 0 124 124" role="img" aria-label="Support status donut chart">
-            <circle
-              cx="62"
-              cy="62"
-              r={radius}
-              fill="none"
-              stroke="#e2e8f0"
-              strokeWidth="16"
-            />
+            <circle cx="62" cy="62" r={radius} fill="none" stroke="#e2e8f0" strokeWidth="16" />
             <circle
               cx="62"
               cy="62"
@@ -167,26 +118,26 @@ export default function VisualCharts({ tickets }) {
         </div>
       </div>
 
-      {/* 2. Tickets by Issue Type */}
+      {/* 2. Tasks Completed */}
       <div className="chart-card">
         <div className="chart-header">
-          <h2 className="chart-title">Tickets by Issue Type</h2>
-          <span className="chart-sub">Grouped by what customers wrote in about</span>
+          <h2 className="chart-title">Tasks Completed</h2>
+          <span className="chart-sub">Resolved vs. active tickets in queue</span>
         </div>
 
         <div className="bar-stack-list">
-          {stats.issueBreakdown.map((item) => {
-            const widthPct = Math.round((item.total / stats.maxIssueCount) * 100);
+          {stats.completionBars.map((item) => {
+            const widthPct = Math.round((item.count / stats.maxCompletion) * 100);
             return (
-              <div key={item.category} className="bar-row">
+              <div key={item.label} className="bar-row">
                 <div className="bar-row-top">
-                  <span>{item.category}</span>
-                  <strong>{item.total}</strong>
+                  <span>{item.label}</span>
+                  <strong>{item.count}</strong>
                 </div>
                 <div className="bar-track">
                   <div
                     className="bar-fill"
-                    style={{ width: `${widthPct}%`, background: '#334155' }}
+                    style={{ width: `${widthPct}%`, background: item.color }}
                   />
                 </div>
               </div>
@@ -195,26 +146,26 @@ export default function VisualCharts({ tickets }) {
         </div>
       </div>
 
-      {/* 3. Tickets by Action Priority */}
+      {/* 3. Acknowledgments / Emails Sent */}
       <div className="chart-card">
         <div className="chart-header">
-          <h2 className="chart-title">Action Priority</h2>
-          <span className="chart-sub">How urgent each ticket is today</span>
+          <h2 className="chart-title">Acknowledgments & Emails Sent</h2>
+          <span className="chart-sub">Outreach status across tickets</span>
         </div>
 
         <div className="bar-stack-list">
-          {stats.priorityBars.map((p) => {
-            const widthPct = Math.round((p.count / stats.maxPriorityCount) * 100);
+          {stats.ackBars.map((item) => {
+            const widthPct = Math.round((item.count / stats.maxAck) * 100);
             return (
-              <div key={p.label} className="bar-row">
+              <div key={item.label} className="bar-row">
                 <div className="bar-row-top">
-                  <span>{p.label}</span>
-                  <strong>{p.count}</strong>
+                  <span>{item.label}</span>
+                  <strong>{item.count}</strong>
                 </div>
                 <div className="bar-track">
                   <div
                     className="bar-fill"
-                    style={{ width: `${widthPct}%`, background: p.color }}
+                    style={{ width: `${widthPct}%`, background: item.color }}
                   />
                 </div>
               </div>

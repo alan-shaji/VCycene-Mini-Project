@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { STORAGE_KEY, parseTicketsCSV } from './ticketsData';
-import { analyzeTicket } from './utils/triageEngine';
+import { analyzeTicket, TODAY_STR } from './utils/triageEngine';
+import { FILTER_TAGS } from './utils/tagFilters';
+import { exportTicketsToCSV, parseUploadedCSV, mergeImportedTickets } from './utils/dataIO';
 import HeaderBar from './components/HeaderBar';
 import ClusterBanner from './components/ClusterBanner';
 import StatsStrip from './components/StatsStrip';
@@ -9,27 +11,37 @@ import FilterBar from './components/FilterBar';
 import TicketList from './components/TicketList';
 import TicketDetail from './components/TicketDetail';
 
+function normalizeTickets(list) {
+  return (list || []).map((t) => ({
+    ...t,
+    ackStatus: t.ackStatus || 'not_sent',
+    managerApproval: Boolean(t.managerApproval),
+    noteHistory: Array.isArray(t.noteHistory) ? t.noteHistory : []
+  }));
+}
+
 function loadInitialTickets() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return normalizeTickets(parsed);
       }
     }
   } catch (err) {
     console.error('Could not read saved tickets from localStorage:', err);
   }
-  return parseTicketsCSV();
+  return normalizeTickets(parseTicketsCSV());
 }
 
 export default function App() {
   const [tickets, setTickets] = useState(loadInitialTickets);
   const [selectedId, setSelectedId] = useState('T-104');
-  const [filterMode, setFilterMode] = useState('ALL');
+  const [activeTag, setActiveTag] = useState('ALL');
   const [clusterOnly, setClusterOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [bannerMessage, setBannerMessage] = useState('');
 
   useEffect(() => {
     try {
@@ -48,34 +60,41 @@ export default function App() {
       .sort((a, b) => b.analysis.score - a.analysis.score);
   }, [tickets]);
 
+  const tagCounts = useMemo(() => {
+    const counts = {};
+    for (const tag of FILTER_TAGS) {
+      counts[tag.id] = analyzedTickets.filter((t) => tag.matches(t)).length;
+    }
+    return counts;
+  }, [analyzedTickets]);
+
   const clusterTickets = useMemo(
     () => analyzedTickets.filter((t) => t.analysis.isFirmwareBugCluster && t.status !== 'resolved'),
     [analyzedTickets]
   );
 
-  const urgentCount = analyzedTickets.filter((t) => t.analysis.tier === 'P1').length;
-  const openCount = analyzedTickets.filter((t) => t.status !== 'resolved').length;
+  const urgentCount = tagCounts.URGENT_P1 ?? 0;
   const resolvedCount = analyzedTickets.filter((t) => t.status === 'resolved').length;
-  const lateReplyCount = analyzedTickets.filter(
-    (t) => t.status !== 'resolved' && t.analysis.ruleBadges.some((b) => b.includes('Overdue'))
-  ).length;
+  const lateReplyCount = tagCounts.REPLY_SLA ?? 0;
 
   const visibleTickets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const currentTagObj = FILTER_TAGS.find((f) => f.id === activeTag) || FILTER_TAGS[0];
 
     return analyzedTickets.filter((t) => {
       if (clusterOnly && !t.analysis.isFirmwareBugCluster) return false;
-      if (filterMode === 'P1' && t.analysis.tier !== 'P1') return false;
-      if (filterMode === 'OPEN_ONLY' && t.status === 'resolved') return false;
+      if (!currentTagObj.matches(t)) return false;
 
       if (q) {
-        const hay = `${t.ticket_id} ${t.customer} ${t.issue} ${t.firmware} ${t.status}`.toLowerCase();
+        const hay = `${t.ticket_id} ${t.customer} ${t.issue} ${t.firmware} ${t.status} ${t.ackStatus} ${
+          t.managerApproval ? 'manager approval' : ''
+        }`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
       return true;
     });
-  }, [analyzedTickets, clusterOnly, filterMode, searchQuery]);
+  }, [analyzedTickets, clusterOnly, activeTag, searchQuery]);
 
   const selectedTicket =
     analyzedTickets.find((t) => t.ticket_id === selectedId) || visibleTickets[0] || null;
@@ -84,6 +103,59 @@ export default function App() {
     setTickets((prev) =>
       prev.map((t) => (t.ticket_id === ticketId ? { ...t, status: newStatus } : t))
     );
+  };
+
+  const handleAckChange = (ticketId, newAckStatus) => {
+    setTickets((prev) =>
+      prev.map((t) => (t.ticket_id === ticketId ? { ...t, ackStatus: newAckStatus } : t))
+    );
+  };
+
+  const handleSendAck = (ticketId, draftReply) => {
+    const ackNote = {
+      timestamp: TODAY_STR,
+      author: 'Support Ops',
+      text: draftReply
+        ? 'Acknowledgment logged & email prepared for customer.'
+        : 'Acknowledgment logged for customer.'
+    };
+
+    setTickets((prev) =>
+      prev.map((t) =>
+        t.ticket_id === ticketId
+          ? {
+              ...t,
+              ackStatus: 'sent',
+              notes: ackNote.text,
+              noteHistory: [...(t.noteHistory || []), ackNote]
+            }
+          : t
+      )
+    );
+    setBannerMessage(`Logged acknowledgment for ${ticketId}.`);
+  };
+
+  const handleRequestManagerApproval = (ticketId) => {
+    const approvalNote = {
+      timestamp: TODAY_STR,
+      author: 'Support Ops',
+      text: 'Sent to manager for approval / rule override review.'
+    };
+
+    setTickets((prev) =>
+      prev.map((t) =>
+        t.ticket_id === ticketId
+          ? {
+              ...t,
+              managerApproval: true,
+              status: t.status === 'resolved' ? t.status : 'waiting on manager',
+              notes: approvalNote.text,
+              noteHistory: [...(t.noteHistory || []), approvalNote]
+            }
+          : t
+      )
+    );
+    setBannerMessage(`Sent ${ticketId} to manager for approval.`);
   };
 
   const handleAddNote = (ticketId, noteObj) => {
@@ -100,19 +172,63 @@ export default function App() {
     );
   };
 
+  const handleImportCsv = (rawCsvText, mode) => {
+    try {
+      const parsedRows = parseUploadedCSV(rawCsvText, TODAY_STR);
+      const nextTickets = normalizeTickets(mergeImportedTickets(tickets, parsedRows, mode));
+      setTickets(nextTickets);
+      setActiveTag('ALL');
+      setClusterOnly(false);
+      if (nextTickets[0]?.ticket_id) {
+        setSelectedId(nextTickets[0].ticket_id);
+      }
+      setBannerMessage(
+        mode === 'replace'
+          ? `Loaded ${parsedRows.length} tickets from CSV (replaced queue).`
+          : `Processed ${parsedRows.length} tickets from CSV (merged into queue).`
+      );
+    } catch (err) {
+      setBannerMessage(`CSV import error: ${err.message}`);
+    }
+  };
+
+  const handleExportCsv = () => {
+    exportTicketsToCSV(tickets, `lila-tickets-${TODAY_STR}.csv`);
+    setBannerMessage(`Exported ${tickets.length} tickets to CSV.`);
+  };
+
   const handleReset = () => {
     localStorage.removeItem(STORAGE_KEY);
-    const fresh = parseTicketsCSV();
+    const fresh = normalizeTickets(parseTicketsCSV());
     setTickets(fresh);
     setSelectedId('T-104');
-    setFilterMode('ALL');
+    setActiveTag('ALL');
     setClusterOnly(false);
     setSearchQuery('');
+    setBannerMessage('Restored the original 12 sample tickets.');
   };
 
   return (
     <div className="container">
-      <HeaderBar onReset={handleReset} onExportPdf={() => window.print()} />
+      <HeaderBar
+        onReset={handleReset}
+        onExportCsv={handleExportCsv}
+        onImportCsv={handleImportCsv}
+      />
+
+      {bannerMessage && (
+        <div className="notice-bar">
+          <span>{bannerMessage}</span>
+          <button
+            type="button"
+            className="notice-dismiss"
+            onClick={() => setBannerMessage('')}
+            aria-label="Dismiss notice"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <ClusterBanner
         clusterTickets={clusterTickets}
@@ -130,13 +246,11 @@ export default function App() {
       <VisualCharts tickets={analyzedTickets} />
 
       <FilterBar
-        filterMode={filterMode}
-        onFilterChange={setFilterMode}
+        activeTag={activeTag}
+        onTagChange={setActiveTag}
+        tagCounts={tagCounts}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
-        totalCount={analyzedTickets.length}
-        urgentCount={urgentCount}
-        openCount={openCount}
       />
 
       <div className="workspace-grid">
@@ -149,6 +263,9 @@ export default function App() {
         <TicketDetail
           ticket={selectedTicket}
           onStatusChange={handleStatusChange}
+          onAckChange={handleAckChange}
+          onSendAck={handleSendAck}
+          onRequestManagerApproval={handleRequestManagerApproval}
           onAddNote={handleAddNote}
         />
       </div>

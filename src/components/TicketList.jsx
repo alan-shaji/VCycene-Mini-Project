@@ -8,11 +8,17 @@ function getTierClass(tier) {
   return 'tier-p3';
 }
 
+function getAckBadge(ackStatus) {
+  if (ackStatus === 'sent') return { text: 'Ack: Sent', cls: 'ack-sent' };
+  if (ackStatus === 'draft_ready') return { text: 'Ack: Draft Ready', cls: 'ack-draft' };
+  return { text: 'Ack: Needed', cls: 'ack-needed' };
+}
+
 export default function TicketList({ tickets, selectedId, onSelect }) {
   if (tickets.length === 0) {
     return (
       <div className="empty-state">
-        No tickets match that filter or search. Try clearing the search box or clicking "All Tickets".
+        No tickets match this tag or search. Click <strong>All Tickets</strong> or clear your search box.
       </div>
     );
   }
@@ -22,10 +28,12 @@ export default function TicketList({ tickets, selectedId, onSelect }) {
       {tickets.map((ticket, index) => {
         const { analysis } = ticket;
         const isSelected = ticket.ticket_id === selectedId;
+        const ack = getAckBadge(ticket.ackStatus);
 
         return (
           <button
             key={ticket.ticket_id}
+            type="button"
             onClick={() => onSelect(ticket.ticket_id)}
             className={`ticket-card ${isSelected ? 'ticket-card-selected' : ''}`}
           >
@@ -40,16 +48,21 @@ export default function TicketList({ tickets, selectedId, onSelect }) {
                 <span className={`tier-pill ${getTierClass(analysis.tier)}`}>
                   {analysis.tierLabel}
                 </span>
+                <span className={`ack-pill ${ack.cls}`}>{ack.text}</span>
               </div>
 
               <p className="ticket-issue">{ticket.issue}</p>
 
               <div className="ticket-tags">
                 <span className="tag-status">
-                  Current status: <strong>{ticket.status}</strong>
+                  Status: <strong>{ticket.status}</strong>
                 </span>
 
-                {analysis.ruleBadges.map((b) => (
+                {ticket.managerApproval && (
+                  <span className="tag-rule">Manager Approval Requested</span>
+                )}
+
+                {(analysis.ruleBadges || []).map((b) => (
                   <span key={b} className="tag-rule">
                     {b}
                   </span>

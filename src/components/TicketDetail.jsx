@@ -1,21 +1,59 @@
 import React, { useState } from 'react';
-import { MessageSquarePlus, CheckCircle2 } from 'lucide-react';
+import {
+  MessageSquarePlus,
+  CheckCircle2,
+  Copy,
+  Check,
+  MailCheck,
+  ShieldAlert
+} from 'lucide-react';
 import { TODAY_STR } from '../utils/triageEngine';
+import { buildActionGuidance } from '../utils/actionHelper';
 
-const STATUS_OPTIONS = ['open', 'waiting on us', 'waiting on warehouse', 'resolved'];
+const STATUS_OPTIONS = [
+  'open',
+  'waiting on us',
+  'waiting on warehouse',
+  'waiting on manager',
+  'resolved'
+];
 
-export default function TicketDetail({ ticket, onStatusChange, onAddNote }) {
+const ACK_OPTIONS = [
+  { value: 'not_sent', label: 'Not Sent (Needs Acknowledgment)' },
+  { value: 'draft_ready', label: 'Draft Ready' },
+  { value: 'sent', label: 'Acknowledged / Email Logged' }
+];
+
+export default function TicketDetail({
+  ticket,
+  onStatusChange,
+  onAckChange,
+  onSendAck,
+  onRequestManagerApproval,
+  onAddNote
+}) {
   const [noteText, setNoteText] = useState('');
+  const [copiedDraft, setCopiedDraft] = useState(false);
 
   if (!ticket) {
     return (
       <div className="empty-state">
-        Select any ticket on the left to see why it is ranked there, update its status, or add internal notes.
+        Select a ticket on the left to inspect its priority reasons, acknowledgment status, and notes.
       </div>
     );
   }
 
   const { analysis } = ticket;
+  const guidance = buildActionGuidance(ticket);
+  const currentAck = ticket.ackStatus || 'not_sent';
+  const needsApproval = Boolean(ticket.managerApproval);
+
+  const handleCopyDraft = () => {
+    if (!guidance?.draftReply) return;
+    navigator.clipboard.writeText(guidance.draftReply);
+    setCopiedDraft(true);
+    setTimeout(() => setCopiedDraft(false), 2000);
+  };
 
   const handleSubmitNote = (e) => {
     e.preventDefault();
@@ -51,11 +89,77 @@ export default function TicketDetail({ ticket, onStatusChange, onAddNote }) {
       <div>
         <h3 className="detail-section-title">Why This Ticket Is Here</h3>
         <ul className="detail-reasons">
-          {analysis.reasons.map((reason, idx) => (
+          {(analysis.reasons || []).map((reason, idx) => (
             <li key={idx}>{reason}</li>
           ))}
         </ul>
       </div>
+
+      <div className="ack-box">
+        <div className="guidance-header">
+          <h3 className="detail-section-title" style={{ marginBottom: 0 }}>
+            Manager Override & Approval
+          </h3>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onRequestManagerApproval(ticket.ticket_id)}
+          >
+            <ShieldAlert size={14} />
+            {needsApproval ? 'Sent to Manager for Approval' : 'Send to Manager for Approval'}
+          </button>
+        </div>
+        <p className="guidance-next-step">
+          {needsApproval
+            ? 'Flagged for manager approval/override before taking an exception to standard house rules.'
+            : 'Use this when a case needs a manager override outside standard refund, damage, or SLA rules.'}
+        </p>
+      </div>
+
+      <div className="ack-box">
+        <div className="guidance-header">
+          <h3 className="detail-section-title" style={{ marginBottom: 0 }}>
+            Acknowledgment / Email Status
+          </h3>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => onSendAck(ticket.ticket_id, guidance?.draftReply)}
+          >
+            <MailCheck size={14} />
+            {currentAck === 'sent' ? 'Log Follow-Up Sent' : 'Send / Log Acknowledgment'}
+          </button>
+        </div>
+
+        <select
+          aria-label="Acknowledgment status"
+          className="select-input"
+          value={currentAck}
+          onChange={(e) => onAckChange(ticket.ticket_id, e.target.value)}
+        >
+          {ACK_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {guidance && (
+        <div className="guidance-box">
+          <div className="guidance-header">
+            <h3 className="detail-section-title" style={{ marginBottom: 0 }}>
+              Suggested Next Step & Draft Reply
+            </h3>
+            <button type="button" className="btn" onClick={handleCopyDraft}>
+              {copiedDraft ? <Check size={14} /> : <Copy size={14} />}
+              {copiedDraft ? 'Copied' : 'Copy Draft'}
+            </button>
+          </div>
+          <p className="guidance-next-step">{guidance.nextStep}</p>
+          <pre className="guidance-draft">{guidance.draftReply}</pre>
+        </div>
+      )}
 
       <div>
         <label htmlFor="ticket-status" className="detail-section-title" style={{ display: 'block' }}>
@@ -79,7 +183,7 @@ export default function TicketDetail({ ticket, onStatusChange, onAddNote }) {
         <h3 className="detail-section-title">Internal Notes & History</h3>
 
         <div className="note-list">
-          {ticket.noteHistory.length === 0 ? (
+          {(!ticket.noteHistory || ticket.noteHistory.length === 0) ? (
             <p className="ticket-meta">No internal notes yet.</p>
           ) : (
             ticket.noteHistory.map((n, idx) => (

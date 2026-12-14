@@ -1,14 +1,25 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   MessageSquarePlus,
   CheckCircle2,
   Copy,
   Check,
   MailCheck,
-  ShieldAlert
+  ShieldAlert,
+  Send,
+  LogIn,
+  LogOut
 } from 'lucide-react';
 import { TODAY_STR } from '../utils/triageEngine';
 import { buildActionGuidance } from '../utils/actionHelper';
+import {
+  hasGoogleClientId,
+  initGmailAuth,
+  signInWithGoogle,
+  signOutGmail,
+  getGmailSession,
+  sendDirectGmail
+} from '../utils/gmailPlugin';
 
 const STATUS_OPTIONS = [
   'open',
@@ -30,6 +41,15 @@ const PRIORITY_OPTIONS = [
   { id: 'P3', label: 'P3 · Standard' }
 ];
 
+function buildFallbackEmail(customerName) {
+  if (!customerName) return '';
+  const slug = customerName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.|\.$/g, '');
+  return `${slug}@example.com`;
+}
+
 export default function TicketDetail({
   ticket,
   onStatusChange,
@@ -42,6 +62,49 @@ export default function TicketDetail({
   const [noteText, setNoteText] = useState('');
   const [copiedDraft, setCopiedDraft] = useState(false);
 
+  // In-tool email plugin state
+  const [gmailSession, setGmailSession] = useState(() => getGmailSession());
+  const [demoMode, setDemoMode] = useState(() => !hasGoogleClientId());
+  const [recipientEmail, setRecipientEmail] = useState('');
+  const [emailSubject, setEmailSubject] = useState('');
+  const [draftBody, setDraftBody] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [sendFeedback, setSendFeedback] = useState(null);
+
+  const guidance = ticket ? buildActionGuidance(ticket) : null;
+
+  // Initialize Google Identity Services when available
+  useEffect(() => {
+    const setupAuth = () =>
+      initGmailAuth(
+        (email) => {
+          setGmailSession({ connected: true, email });
+          setDemoMode(false);
+          setSendFeedback(null);
+        },
+        (errMsg) => {
+          setSendFeedback({ type: 'error', text: `Sign-in error: ${errMsg}` });
+        }
+      );
+
+    if (!setupAuth()) {
+      const timer = setTimeout(setupAuth, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, []);
+
+  // Sync composer fields whenever the selected ticket changes
+  useEffect(() => {
+    if (!ticket) return;
+    const nextGuidance = buildActionGuidance(ticket);
+    setRecipientEmail(
+      ticket.email || ticket.customer_email || buildFallbackEmail(ticket.customer)
+    );
+    setEmailSubject(`Re: [${ticket.ticket_id}] ${ticket.issue}`);
+    setDraftBody(nextGuidance?.draftReply || '');
+    setSendFeedback(null);
+  }, [ticket?.ticket_id]);
+
   if (!ticket) {
     return (
       <div className="empty-state">
@@ -51,15 +114,74 @@ export default function TicketDetail({
   }
 
   const { analysis } = ticket;
-  const guidance = buildActionGuidance(ticket);
   const currentAck = ticket.ackStatus || 'not_sent';
   const needsApproval = Boolean(ticket.managerApproval);
+  const canSendEmail = Boolean(
+    recipientEmail.trim() && draftBody.trim() && (gmailSession.connected || demoMode)
+  );
 
   const handleCopyDraft = () => {
-    if (!guidance?.draftReply) return;
-    navigator.clipboard.writeText(guidance.draftReply);
+    if (!draftBody) return;
+    navigator.clipboard.writeText(draftBody);
     setCopiedDraft(true);
     setTimeout(() => setCopiedDraft(false), 2000);
+  };
+
+  const handleGoogleConnect = () => {
+    try {
+      signInWithGoogle();
+    } catch (err) {
+      setSendFeedback({ type: 'error', text: err.message });
+    }
+  };
+
+  const handleGoogleDisconnect = () => {
+    signOutGmail();
+    setGmailSession({ connected: false, email: null });
+  };
+
+  const handleSendInToolEmail = async (e) => {
+    e.preventDefault();
+    if (!canSendEmail || isSending) return;
+
+    setIsSending(true);
+    setSendFeedback(null);
+
+    try {
+      if (gmailSession.connected && !demoMode) {
+        await sendDirectGmail({
+          to: recipientEmail.trim(),
+          subject: emailSubject.trim(),
+          body: draftBody.trim()
+        });
+      } else {
+        // Simulated send delay for Demo Mode
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+
+      // Mark ticket acknowledged & log internal note automatically
+      onSendAck?.(ticket.ticket_id, draftBody.trim());
+      onAckChange?.(ticket.ticket_id, 'sent');
+      onAddNote?.(ticket.ticket_id, {
+        timestamp: TODAY_STR,
+        author: gmailSession.connected && !demoMode
+          ? `Email (${gmailSession.email || 'Gmail'})`
+          : 'Email (Demo Mode)',
+        text: `Sent reply to ${recipientEmail.trim()} — "${emailSubject.trim()}"`
+      });
+
+      setSendFeedback({
+        type: 'success',
+        text:
+          gmailSession.connected && !demoMode
+            ? `Sent via Gmail to ${recipientEmail.trim()}`
+            : `Simulated send logged to ${recipientEmail.trim()} (Demo Mode)`
+      });
+    } catch (err) {
+      setSendFeedback({ type: 'error', text: err.message });
+    } finally {
+      setIsSending(false);
+    }
   };
 
   const handleSubmitNote = (e) => {
@@ -164,7 +286,7 @@ export default function TicketDetail({
           <button
             type="button"
             className="btn"
-            onClick={() => onSendAck(ticket.ticket_id, guidance?.draftReply)}
+            onClick={() => onSendAck(ticket.ticket_id, draftBody)}
           >
             <MailCheck size={14} />
             {currentAck === 'sent' ? 'Log Follow-Up Sent' : 'Send / Log Acknowledgment'}
@@ -185,21 +307,117 @@ export default function TicketDetail({
         </select>
       </div>
 
-      {guidance && (
-        <div className="guidance-box">
-          <div className="guidance-header">
-            <h3 className="detail-section-title" style={{ marginBottom: 0 }}>
-              Suggested Next Step & Draft Reply
-            </h3>
+      {/* In-Tool Email Composer & Sign-In Plugin */}
+      <div className="guidance-box">
+        <div className="guidance-header" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <h3 className="detail-section-title" style={{ marginBottom: 0 }}>
+            In-Tool Email Composer
+          </h3>
+
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {hasGoogleClientId() && !gmailSession.connected && (
+              <button type="button" className="btn btn-active" onClick={handleGoogleConnect}>
+                <LogIn size={14} /> Sign in with Google
+              </button>
+            )}
+
+            {gmailSession.connected && (
+              <button type="button" className="btn" onClick={handleGoogleDisconnect}>
+                <LogOut size={14} /> {gmailSession.email || 'Connected'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`btn ${demoMode && !gmailSession.connected ? 'btn-active' : ''}`}
+              onClick={() => {
+                setDemoMode((prev) => !prev);
+                setSendFeedback(null);
+              }}
+              title="Simulate sending email without OAuth sign-in"
+            >
+              {demoMode && !gmailSession.connected ? 'Demo Mode: On' : 'Demo Mode'}
+            </button>
+
             <button type="button" className="btn" onClick={handleCopyDraft}>
               {copiedDraft ? <Check size={14} /> : <Copy size={14} />}
-              {copiedDraft ? 'Copied' : 'Copy Draft'}
+              {copiedDraft ? 'Copied' : 'Copy'}
             </button>
           </div>
-          <p className="guidance-next-step">{guidance.nextStep}</p>
-          <pre className="guidance-draft">{guidance.draftReply}</pre>
         </div>
-      )}
+
+        {guidance?.nextStep && (
+          <p className="guidance-next-step">{guidance.nextStep}</p>
+        )}
+
+        <form onSubmit={handleSendInToolEmail} className="note-form" style={{ marginTop: '8px' }}>
+          <input
+            type="email"
+            aria-label="Recipient email"
+            className="select-input"
+            placeholder="Customer email..."
+            value={recipientEmail}
+            onChange={(e) => setRecipientEmail(e.target.value)}
+          />
+
+          <input
+            type="text"
+            aria-label="Email subject"
+            className="select-input"
+            placeholder="Subject..."
+            value={emailSubject}
+            onChange={(e) => setEmailSubject(e.target.value)}
+          />
+
+          <textarea
+            rows={6}
+            aria-label="Draft reply body"
+            className="note-textarea"
+            placeholder="Edit or write customer reply..."
+            value={draftBody}
+            onChange={(e) => {
+              setDraftBody(e.target.value);
+              if (currentAck === 'not_sent') {
+                onAckChange?.(ticket.ticket_id, 'draft_ready');
+              }
+            }}
+          />
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="submit"
+              className="btn btn-active"
+              disabled={!canSendEmail || isSending}
+            >
+              <Send size={14} />
+              {isSending
+                ? 'Sending...'
+                : gmailSession.connected && !demoMode
+                ? 'Send via Gmail'
+                : 'Send Reply (Demo)'}
+            </button>
+
+            {!gmailSession.connected && !demoMode && (
+              <span className="ticket-meta">
+                Sign in with Google or enable Demo Mode to send.
+              </span>
+            )}
+          </div>
+
+          {sendFeedback && (
+            <p
+              className="ticket-meta"
+              style={{
+                color: sendFeedback.type === 'error' ? '#b91c1c' : '#15803d',
+                fontWeight: 500,
+                marginTop: '4px'
+              }}
+            >
+              {sendFeedback.text}
+            </p>
+          )}
+        </form>
+      </div>
 
       <div>
         <label htmlFor="ticket-status" className="detail-section-title" style={{ display: 'block' }}>
